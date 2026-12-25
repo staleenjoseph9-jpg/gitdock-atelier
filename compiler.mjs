@@ -84,27 +84,29 @@ export function gradlePourAgp(agp) {
 }
 
 /** Pourquoi ça n'a pas marché, en un mot que le téléphone sait expliquer. */
-export function motif(texte) {
+export function motif(tout) {
+  if (/GITDOCK-TEMPS/.test(tout)) return 'TEMPS'
+  if (/No space left on device/.test(tout)) return 'PLACE'
+  // Le journal parle de mille choses : seul le passage qui annonce l'erreur compte.
+  const texte = extrait(tout, 20_000)
   const dit = (r) => r.test(texte)
-  if (dit(/GITDOCK-TEMPS/)) return 'TEMPS'
-  if (dit(/No space left on device/)) return 'PLACE'
   if (dit(/status code 40[13]|401 Unauthorized|403 Forbidden|Authentication failed|gpr\.(user|key)|Username must not be null/i)) return 'PRIVE'
   if (dit(/OutOfMemoryError|GC overhead|Metaspace|exit value 137/)) return 'MEMOIRE'
   if (dit(/Could not (find|resolve) [\w.-]+:[\w.-]+:|Could not resolve all (files|artifacts|dependencies)|version solving failed|ERESOLVE|No matching version found/)) return 'BIBLIOTHEQUE'
-  if (dit(/(api|secret|token|keystore|client).{0,30}(key|id|missing|not (set|found|defined))|Could not get unknown property|(FileNotFound|NoSuchFile)Exception|No such file or directory/i) && !dit(/^e: |error: cannot find symbol/m)) return 'SECRET'
+  if (dit(/(api.?key|secret|token|keystore|client.?id|\.env\b).{0,30}(missing|required|not (set|found|defined|provided))|(missing|required|undefined).{0,20}(api.?key|secret|token|\.env\b)|google-services\.json|Could not get unknown property|(FileNotFound|NoSuchFile)Exception|No such file or directory/i) && !dit(/^e: |error: cannot find symbol/m)) return 'SECRET'
   if (dit(/^e: |error: |Compilation (error|failed)|compiler message file|Dart compiler exited|SyntaxError|TS\d{4}:/m)) return 'CODE'
   return 'AUTRE'
 }
 
 /** Les lignes utiles à montrer : la cause annoncée par Gradle, et les premières erreurs du code. */
-export function extrait(texte) {
+export function extrait(texte, long = 3500) {
   const propre = texte.replace(/\x1b\[[0-9;]*m/g, '')
   const lignes = propre.split('\n')
   const erreurs = lignes.filter((l) => /^e: |error: |^Error: |\bERROR\b|npm error|^\s*> .*(fail|not found|missing)/i.test(l)).slice(0, 12)
   const cause = /\* What went wrong:\n([\s\S]*?)\n\* (?:Try|Exception)/g
   const causes = [...propre.matchAll(cause)].map((m) => m[1].trim())
   const suite = causes.length ? [causes.at(-1)] : lignes.filter((l) => l.trim()).slice(-25)
-  return [...erreurs, ...suite].join('\n').slice(0, 3500)
+  return [...erreurs, ...suite].join('\n').slice(0, long)
 }
 
 /** Les blocs « productFlavors { foss { … } } » d'un fichier Gradle, sans l'exécuter. */
@@ -122,6 +124,17 @@ export function saveurs(gradle) {
   return noms
 }
 
+/** Les fichiers de réglages privés que ce fichier Gradle va lire, avec les mots qu'il y cherche. [garde] : il vérifie d'abord qu'ils existent. */
+export function reglagesPrives(gradle) {
+  const cles = [...new Set([...gradle.matchAll(/\[\s*["']([\w.]+)["']\s*\]|getProperty\(\s*["']([\w.]+)["']/g)].map((m) => m[1] ?? m[2]))]
+  const fichiers = [...gradle.matchAll(/(rootProject\.file\(|rootDir[\w./, (]*|rootProject\.projectDir[\w./, (]*|[^.\w]file\(|)\s*["']([\w./-]*\.properties)["']/g)]
+    .filter((m) => !/(^|\/)(local|gradle|gradle-wrapper|version|versions)\.properties$/.test(m[2])).map((m) => ({ nom: m[2], racine: !/[^.\w]file\($/.test(m[1]) }))
+  return fichiers.filter((f, i) => fichiers.findIndex((x) => x.nom === f.nom) === i).map((f) => ({ ...f, cles, garde: /\.(exists|isFile|canRead)\(\)|\.exists\b/.test(gradle) }))
+}
+
+/** Une valeur plausible pour un réglage de signature : la clé de passage de l'atelier. */
+export const valeurPrivee = (nom, cle) => (/alias|pass|pwd/i.test(nom) || !/file|path|store|location/i.test(nom) ? 'gitdock' : cle)
+
 /** Un oubli connu, et de quoi le réparer. [fait] : les réparations déjà tentées. */
 export function remede(texte, fait) {
   const essai = (nom, valeur) => (fait.includes([nom, valeur].filter(Boolean).join(' ')) ? null : { nom, valeur })
@@ -129,12 +142,14 @@ export function remede(texte, fait) {
   if (/google-services\.json is missing|No matching client found for package name/.test(texte)) {
     const r = essai('google', /No matching client found for package name '([^']+)'/.exec(texte)?.[1]); if (r) return r
   }
+  if (/path may not be null or empty string|null cannot be cast to non-null type|NullPointerException|SigningConfig .* is missing required property|Keystore file .* not found|Failed to read key/.test(texte)) { const r = essai('signature'); if (r) return r }
   if ((m = /Could not get unknown property '([\w.]+)'/.exec(texte)) && !/^(android|kotlin|libs|compileSdk|minSdk|targetSdk|versions|deps|classpath)/.test(m[1])) { const r = essai('propriete', m[1]); if (r) return r }
   if ((m = /(\/[^\s'":()]+\.(?:properties|env|json|xml|keystore|jks|txt|gradle)) \(No such file or directory\)/.exec(texte) ?? /NoSuchFileException: (\/[^\s'":()]+\.(?:properties|env))/.exec(texte))) { const r = essai('fichier', m[1]); if (r) return r }
   if ((m = /Unsupported class file major version (\d+)/.exec(texte))) { const r = essai('java', String({ 55: 8, 61: 11, 65: 17, 69: 21 }[m[1]] ?? 17)); if (r) return r }
   if ((m = /requires (?:at least )?(?:Java|JVM runtime version|a JVM version of at least) ?(\d+)|(?:invalid source release|Unknown (?:Kotlin )?JVM target|languageVersion=|class file version )[:= ]*(\d+)/i.exec(texte))) { const v = m[1] ?? m[2]; const r = essai('java', { 55: '11', 61: '17', 65: '21', 69: '25' }[v] ?? v); if (r && [8, 11, 17, 21, 25].includes(Number(r.valeur))) return r }
   if (/does not match the Java (\d+)|Inconsistent JVM[- ]target compatibility/i.test(texte)) { const r = essai('java', '17'); if (r) return r }
-  if (/OutOfMemoryError|GC overhead|Metaspace|exit value 137|Gradle build daemon disappeared/.test(texte)) { const r = essai('memoire'); if (r) return r }
+  if (/0308010C|digital envelope routines/.test(texte)) { const r = essai('chiffrement'); if (r) return r }
+  if (/OutOfMemoryError|GC overhead|Metaspace|MaxPermSize|exit value 137|Gradle build daemon disappeared/.test(texte)) { const r = essai('memoire'); if (r) return r }
   if (/abiFilters|splits abi|ndk\.abi/i.test(texte)) { const r = essai('simple'); if (r) return r }
   if (/Read timed out|Connection (reset|refused|timed out)|status code 5\d\d|Could not (GET|HEAD) |SocketTimeout|ECONNRESET|ETIMEDOUT|UnknownHost/.test(texte)) { const r = essai('reseau'); if (r) return r }
   return null
@@ -326,6 +341,26 @@ function reglage(nom, valeur) {
   fs.writeFileSync(place, [...lire(place).split('\n').filter((l) => l && !l.startsWith(`${nom}=`)), `${nom}=${valeur}`].join('\n') + '\n')
 }
 
+/** Donne à la compilation les réglages de signature que l'auteur garde pour lui. [tout] : même ceux dont le projet dit pouvoir se passer. */
+function signaturePrivee(racine, tout) {
+  let change = false
+  for (const f of fichiers(racine, (n) => /\.gradle(\.kts)?$/.test(n), 4)) {
+    const texte = lire(f)
+    for (const r of reglagesPrives(texte)) {
+      if (r.garde && !tout) continue
+      const place = path.resolve(r.racine ? racine : path.dirname(f), r.nom)
+      if (!place.startsWith(SRC) || fs.existsSync(place) || !r.cles.length) continue
+      fs.mkdirSync(path.dirname(place), { recursive: true })
+      fs.writeFileSync(place, r.cles.map((c) => `${c}=${valeurPrivee(c, CLE)}`).join('\n') + '\n')
+      dire(`Réglages remplacés : ${r.nom}`)
+      change = true
+      if (r.cles.some((c) => !/alias|pass|pwd|file|path|store|key$/i.test(c))) noter('SECRET')
+    }
+    if (tout) for (const [, nom] of texte.matchAll(/getenv\(?\)?[.(\[]*\s*["'](\w*(?:KEY|STORE|SIGN|ALIAS|PASS)\w*)["']/gi)) if (!process.env[nom] && !etat.env[nom] && !/BASE64|API/i.test(nom)) { etat.env[nom] = valeurPrivee(nom, CLE); change = true }
+  }
+  return change
+}
+
 async function soigner({ nom, valeur }, texte, racine) {
   etat.fait.push([nom, valeur].filter(Boolean).join(' '))
   dire(`Je corrige : ${nom} ${valeur ?? ''}`)
@@ -333,11 +368,14 @@ async function soigner({ nom, valeur }, texte, racine) {
     const module = etat.modules?.find((m) => m.google) ?? choisirModule(etat.modules ?? [])
     const dossier = module?.dossier ?? path.join(racine, 'app')
     fauxGoogle(dossier, [valeur, ...(module?.ids ?? [])].filter(Boolean))
-  } else if (nom === 'propriete') { reglage(valeur, 'gitdock'); noter('SECRET') } else if (nom === 'fichier') {
+  } else if (nom === 'signature') return signaturePrivee(racine === projet() ? android() : racine, true)
+  else if (nom === 'propriete') { reglage(valeur, 'gitdock'); noter('SECRET') } else if (nom === 'fichier') {
     if (!path.resolve(valeur).startsWith(RACINE)) return false
     fs.mkdirSync(path.dirname(valeur), { recursive: true }); if (!fs.existsSync(valeur)) fs.writeFileSync(valeur, valeur.endsWith('.json') ? '{}' : '')
     noter('SECRET')
   } else if (nom === 'java') return reglerJava(valeur)
+  // Les anciens outils JavaScript comptent sur un chiffrement que Node a retiré.
+  else if (nom === 'chiffrement') etat.env.NODE_OPTIONS = '--openssl-legacy-provider'
   else if (nom === 'memoire') { reglage('org.gradle.jvmargs', '-Xmx8g -XX:MaxMetaspaceSize=2g -Dfile.encoding=UTF-8'); reglage('kotlin.daemon.jvmargs', '-Xmx4g'); reglage('org.gradle.workers.max', '2') } else if (nom === 'simple') etat.env.GITDOCK_SIMPLE = '1'
   return true
 }
@@ -356,6 +394,10 @@ async function compilerGradle(racine, plus = []) {
   const [commande, base] = await gradle(racine)
   if (!existe(racine, 'local.properties') || !/^sdk\.dir/m.test(lire(racine, 'local.properties'))) fs.appendFileSync(path.join(racine, 'local.properties'), `\nsdk.dir=${process.env.ANDROID_HOME}\n`)
   if (!/^\s*org\.gradle\.jvmargs/m.test(lire(racine, 'gradle.properties'))) reglage('org.gradle.jvmargs', '-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8')
+  // Ce dossier vient parfois d'être fabriqué : le bon Java n'est connu que maintenant.
+  const version = versionGradle(lire(racine, 'gradle/wrapper/gradle-wrapper.properties'))
+  if (version && !etat.fait.some((f) => f.startsWith('java')) && etat.java !== choisirJava(version, javaVoulus())) reglerJava(choisirJava(version, javaVoulus()))
+  signaturePrivee(racine, false)
   const commun = [...base, '--console=plain', '-Dorg.gradle.configuration-cache=false', '-Dorg.gradle.unsafe.configuration-cache=false', '-Dorg.gradle.configureondemand=false', ...plus]
   dire('Je cherche l\'appli dans le projet')
   const vue = await insister(commande, [...commun, 'help'], racine)
@@ -369,7 +411,8 @@ async function compilerGradle(racine, plus = []) {
   if (module.cible && module.cible < 24) throw new Arret('ANCIEN', `targetSdk ${module.cible}, minimum 24`)
   let dernier = null
   // La version finale est plus rapide sur le téléphone ; celle d'essai se compile plus facilement.
-  for (const sorte of ['Release', 'Debug']) {
+  // Une version d'essai React Native attend un ordinateur à côté d'elle : elle ne servirait à rien.
+  for (const sorte of ['react', 'expo'].includes(etat.genre) ? ['Release'] : ['Release', 'Debug']) {
     const tache = choisirTache(module.taches, sorte)
     if (!tache || (dernier && (reste() < 10 * 60_000 || ['PRIVE', 'BIBLIOTHEQUE', 'TEMPS'].includes(dernier.motif)))) continue
     dire(`${module.module}:${tache}`)
@@ -393,7 +436,9 @@ async function compilerFlutter() {
     if (id) { const suffixes = ['', ...[...gradles.matchAll(/applicationIdSuffix\s*=?\s*["']([\w.]+)["']/g)].map((m) => m[1])]; fauxGoogle(path.join(projet(), 'android/app'), suffixes.map((s) => id + s)) }
   }
   if (!/^\s*org\.gradle\.jvmargs/m.test(lire(projet(), 'android/gradle.properties'))) reglage('org.gradle.jvmargs', '-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8')
-  const args = ['build', 'apk', '--target-platform', 'android-arm64', ...(nom ? ['--flavor', nom] : []), ...(entree && entree !== 'lib/main.dart' ? ['-t', entree] : [])]
+  signaturePrivee(path.join(projet(), 'android'), false)
+  const aide = spawnSync('flutter', ['build', 'apk', '-h', '-v'], { cwd: projet(), env: environnement() }).stdout?.toString() ?? ''
+  const args = ['build', 'apk', '--target-platform', 'android-arm64', ...(aide.includes('--android-skip-build-dependency-validation') ? ['--android-skip-build-dependency-validation'] : []), ...(nom ? ['--flavor', nom] : []), ...(entree && entree !== 'lib/main.dart' ? ['-t', entree] : [])]
   let r = await insister('flutter', [...args, '--release'], projet())
   etat.variante = `${nom ?? ''}Release`
   if (!r.ok && reste() > 10 * 60_000 && motif(r.texte) !== 'CODE') { const r2 = await insister('flutter', [...args, '--debug'], projet()); if (r2.ok) { r = r2; etat.variante = `${nom ?? ''}Debug`; noter('ESSAI') } }
