@@ -1,0 +1,44 @@
+# Créé par GitDock. Il compile une appli Android à la demande du téléphone, et rien d'autre.
+name: GitDock
+run-name: "${{ inputs.depot }} · ${{ inputs.ticket }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticket: { description: "Numéro de la demande", required: true, type: string }
+      depot: { description: "Dépôt à compiler (auteur/nom)", required: true, type: string }
+      version: { description: "Version exacte (étiquette ou identifiant)", required: true, type: string }
+      genre: { description: "gradle, flutter, react, expo, capacitor ou cordova", required: true, type: string }
+      dossier: { description: "Dossier du projet, vide pour la racine", required: false, type: string, default: "" }
+
+# Le code compilé n'est pas de confiance : il n'a aucun droit sur ce compte.
+permissions: {}
+
+jobs:
+  apk:
+    name: Appli
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      DEPOT: ${{ inputs.depot }}
+      VERSION: ${{ inputs.version }}
+      GENRE: ${{ inputs.genre }}
+      DOSSIER: ${{ inputs.dossier }}
+    steps:
+      - name: Récupérer le code
+        run: |
+          git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$HOME/recette"
+          node "$HOME/recette/compiler.mjs" code
+      - name: Installer les outils
+        run: node "$HOME/recette/compiler.mjs" outils
+      - name: Compiler
+        run: node "$HOME/recette/compiler.mjs" compiler
+      - name: Envoyer l'appli
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitdock
+          path: ~/gitdock/sortie
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: ignore
