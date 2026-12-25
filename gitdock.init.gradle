@@ -1,0 +1,65 @@
+// Ajouté par GitDock à chaque compilation : une clé de passage (le téléphone signe ensuite avec la sienne),
+// une seule sorte de processeur, et pas d'envoi de rapports vers les services de l'auteur.
+import groovy.json.JsonOutput
+
+def essayer = { String quoi, Closure action ->
+    try { action() } catch (Throwable e) { println "GITDOCK-NOTE $quoi : ${e.class.simpleName} ${e.message}" }
+}
+
+gradle.allprojects { projet ->
+    projet.afterEvaluate {
+        if (!projet.plugins.hasPlugin('com.android.application')) return
+        def android = projet.extensions.findByName('android')
+        if (android == null) return
+        essayer('signature') {
+            def cle = android.signingConfigs.findByName('gitdock') ?: android.signingConfigs.create('gitdock')
+            cle.storeFile = new File(System.getenv('GITDOCK_CLE'))
+            cle.storePassword = 'gitdock'
+            cle.keyAlias = 'gitdock'
+            cle.keyPassword = 'gitdock'
+            android.buildTypes.each { sorte -> sorte.signingConfig = cle }
+        }
+        if (System.getenv('GITDOCK_SIMPLE') == null) essayer('processeur') {
+            def ailleurs = (android.buildTypes + android.productFlavors).any { it.ndk.abiFilters }
+            def filtres = android.defaultConfig.ndk.abiFilters
+            if (!android.splits.abi.enable && !ailleurs && (filtres.isEmpty() || filtres.contains('arm64-v8a'))) {
+                filtres.clear()
+                filtres.add('arm64-v8a')
+            }
+        }
+        essayer('contrôles') {
+            def lint = android.hasProperty('lint') ? android.lint : android.lintOptions
+            lint.checkReleaseBuilds = false
+            lint.abortOnError = false
+        }
+        essayer('rapports') {
+            def taire = { tache -> if (tache.name.startsWith('lintVital') || tache.name ==~ /^(upload(Crashlytics|Sentry|.*Mapping)|sentryUpload|bugsnagUpload).*/) tache.enabled = false }
+            if (projet.tasks.respondsTo('configureEach')) projet.tasks.configureEach(taire) else projet.tasks.all(taire)
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    if (gradle.parent != null) return
+    gradle.rootProject.allprojects.each { projet ->
+        if (!projet.plugins.hasPlugin('com.android.application')) return
+        def android = projet.extensions.findByName('android')
+        def base = null, ids = [] as Set
+        essayer('identifiants') {
+            base = android.defaultConfig.applicationId ?: android.namespace
+            def debuts = android.productFlavors.collect { it.applicationId ?: base + (it.applicationIdSuffix ?: '') } + [base]
+            // Deux familles de variantes peuvent se combiner : leurs suffixes s'ajoutent.
+            def suffixes = android.productFlavors.collect { it.applicationIdSuffix ?: '' }.unique()
+            debuts += debuts.collectMany { d -> suffixes.collect { d + it } }
+            debuts.each { d -> ids << d; android.buildTypes.each { ids << d + (it.applicationIdSuffix ?: '') } }
+        }
+        def cible = null
+        essayer('cible') { cible = android.defaultConfig.hasProperty('targetSdk') ? android.defaultConfig.targetSdk : android.defaultConfig.targetSdkVersion?.apiLevel }
+        def noms = []
+        essayer('variantes') { noms = projet.tasks.names.findAll { it.startsWith('assemble') } }
+        println 'GITDOCK-MODULE ' + JsonOutput.toJson([
+            module: projet.path, dossier: projet.projectDir.path, taches: noms as List, ids: ids.findAll { it } as List, cible: cible,
+            google: projet.plugins.hasPlugin('com.google.gms.google-services'),
+        ])
+    }
+}
