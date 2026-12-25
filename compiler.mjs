@@ -126,7 +126,7 @@ export function saveurs(gradle) {
 
 /** Les fichiers de réglages privés que ce fichier Gradle va lire, avec les mots qu'il y cherche. [garde] : il vérifie d'abord qu'ils existent. */
 export function reglagesPrives(gradle) {
-  const cles = [...new Set([...gradle.matchAll(/\[\s*["']([\w.]+)["']\s*\]|getProperty\(\s*["']([\w.]+)["']/g)].map((m) => m[1] ?? m[2]))]
+  const cles = [...new Set([...gradle.matchAll(/\[\s*["']([\w.]+)["']\s*\]|getProperty\(\s*["']([\w.]+)["']/g)].map((m) => m[1] ?? m[2]).filter((c) => !/^(flutter|sdk|ndk)\./.test(c)))]
   const fichiers = [...gradle.matchAll(/(rootProject\.file\(|rootDir[\w./, (]*|rootProject\.projectDir[\w./, (]*|[^.\w]file\(|)\s*["']([\w./-]*\.properties)["']/g)]
     .filter((m) => !/(^|\/)(local|gradle|gradle-wrapper|version|versions)\.properties$/.test(m[2])).map((m) => ({ nom: m[2], racine: !/[^.\w]file\($/.test(m[1]) }))
   return fichiers.filter((f, i) => fichiers.findIndex((x) => x.nom === f.nom) === i).map((f) => ({ ...f, cles, garde: /\.(exists|isFile|canRead)\(\)|\.exists\b/.test(gradle) }))
@@ -265,7 +265,10 @@ async function outils() {
 async function installerFlutter() {
   const dit = (texte, regle) => regle.exec(texte)?.[1]
   const releve = JSON.parse(await (await fetch('https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json')).text()).releases.filter((r) => r.channel === 'stable')
-  let voulue = dit(lire(projet(), '.fvmrc') || lire(SRC, '.fvmrc'), /"flutter"\s*:\s*"([^"]+)"/) ?? dit(lire(projet(), '.fvm/fvm_config.json') || lire(SRC, '.fvm/fvm_config.json'), /"flutterSdkVersion"\s*:\s*"([^"]+)"/) ?? dit(lire(SRC, '.tool-versions'), /^flutter\s+([\d.]+)/m) ??
+  // L'auteur a pu ranger son propre exemplaire de Flutter dans le projet : on prend exactement le même.
+  const range = /path\s*=\s*(\S+)\s+url\s*=\s*\S*flutter\/flutter(?:\.git)?\s/.exec(lire(SRC, '.gitmodules') + '\n')?.[1]
+  const empreinte = range && /commit (\w{40})/.exec(spawnSync('git', ['ls-tree', 'HEAD', range], { cwd: SRC }).stdout.toString())?.[1]
+  let voulue = releve.find((r) => r.hash === empreinte)?.version ?? dit(lire(projet(), '.fvmrc') || lire(SRC, '.fvmrc'), /"flutter"\s*:\s*"([^"]+)"/) ?? dit(lire(projet(), '.fvm/fvm_config.json') || lire(SRC, '.fvm/fvm_config.json'), /"flutterSdkVersion"\s*:\s*"([^"]+)"/) ?? dit(lire(SRC, '.tool-versions'), /^flutter\s+([\d.]+)/m) ??
     dit(recettes(), /flutter[-_]version:\s*['"]?(\d[\w.]*)/i) ?? dit(lire(projet(), 'pubspec.yaml'), /^\s+flutter:\s*['"]?=?(\d+\.\d+\.\d+)['"]?\s*$/m)
   voulue = voulue?.replace(/^v|@.*$|-stable$/g, '')
   // Sans indication : la version qui existait quand l'auteur a écrit ce code. Les suivantes ont pu retirer ce qu'il utilise.
@@ -347,7 +350,9 @@ function signaturePrivee(racine, tout) {
   for (const f of fichiers(racine, (n) => /\.gradle(\.kts)?$/.test(n), 4)) {
     const texte = lire(f)
     for (const r of reglagesPrives(texte)) {
-      if (r.garde && !tout) continue
+      // Beaucoup de projets disent pouvoir se passer de leur clé, puis échouent sans elle : autant la leur donner d'emblée.
+      const signature = r.cles.some((c) => /alias/i.test(c)) && r.cles.some((c) => /file|store|path/i.test(c))
+      if (r.garde && !tout && !signature) continue
       const place = path.resolve(r.racine ? racine : path.dirname(f), r.nom)
       if (!place.startsWith(SRC) || fs.existsSync(place) || !r.cles.length) continue
       fs.mkdirSync(path.dirname(place), { recursive: true })
@@ -447,10 +452,20 @@ async function compilerFlutter() {
 }
 
 async function compilerCordova() {
+  if (!existe(projet(), 'www/index.html')) {
+    const page = scriptPages()
+    if (page) await exiger(etat.gestion, ['run', page])
+  }
   await exiger('npx', ['-y', 'cordova@latest', 'telemetry', 'off'])
   if (!existe(projet(), 'platforms/android')) await exiger('npx', ['-y', 'cordova@latest', 'platform', 'add', 'android'])
   await exiger('npx', ['-y', 'cordova@latest', 'prepare', 'android'])
   return compilerGradle(path.join(projet(), 'platforms/android'))
+}
+
+/** La commande du projet qui fabrique ses pages web. */
+function scriptPages() {
+  const scripts = JSON.parse(lire(projet(), 'package.json') || '{}').scripts ?? {}
+  return ['build', 'build:prod', 'build:web', 'build:app', 'build:mobile', 'generate'].find((s) => scripts[s])
 }
 
 async function compiler() {
@@ -463,7 +478,7 @@ async function compiler() {
   else if (genre === 'gradle') sortie = await compilerGradle(projet())
   else {
     if (genre === 'capacitor') {
-      const page = ['build', 'build:prod', 'build:web', 'build:app', 'build:mobile', 'generate'].find((s) => scripts[s])
+      const page = scriptPages()
       if (page) await exiger(etat.gestion, ['run', page])
       if (!existe(projet(), 'android')) await exiger('npx', ['cap', 'add', 'android'])
       await exiger('npx', ['cap', 'sync', 'android'])
