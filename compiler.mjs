@@ -320,7 +320,9 @@ async function gradle(racine) {
     return ['bash', [path.join(racine, 'gradlew')]]
   }
   const agp = /com\.android\.(?:tools\.build:gradle:|application["')\s]+version\s*["'(]+)(\d+\.\d+)/.exec(fichiers(racine, (n) => /\.gradle(\.kts)?$/.test(n), 3).map((f) => lire(f)).join('\n'))?.[1] ?? /^\s*(?:agp|android-?gradle\w*|androidGradle\w*)\s*=\s*"(\d+\.\d+)/mi.exec(lire(racine, 'gradle/libs.versions.toml'))?.[1]
-  const version = versionGradle(proprietes) ?? gradlePourAgp(agp)
+  // Cordova écrit la version voulue dans son propre fichier.
+  const cordova = /"GRADLE_VERSION"\s*:\s*"([\d.]+)"/.exec(lire(racine, 'cdv-gradle-config.json'))?.[1]
+  const version = versionGradle(proprietes) ?? cordova ?? gradlePourAgp(agp)
   if (!version) return ['gradle', []]
   dire(`Gradle ${version}, que le projet ne fournit pas`)
   reglerJava(choisirJava(version, javaVoulus()))
@@ -403,7 +405,7 @@ async function compilerGradle(racine, plus = []) {
   const version = versionGradle(lire(racine, 'gradle/wrapper/gradle-wrapper.properties'))
   if (version && !etat.fait.some((f) => f.startsWith('java')) && etat.java !== choisirJava(version, javaVoulus())) reglerJava(choisirJava(version, javaVoulus()))
   signaturePrivee(racine, false)
-  const commun = [...base, '--console=plain', '-Dorg.gradle.configuration-cache=false', '-Dorg.gradle.unsafe.configuration-cache=false', '-Dorg.gradle.configureondemand=false', ...plus]
+  const commun = [...base, ...(version && nombre(version) < 3 ? [] : ['--console=plain']), '-Dorg.gradle.configuration-cache=false', '-Dorg.gradle.unsafe.configuration-cache=false', '-Dorg.gradle.configureondemand=false', ...plus]
   dire('Je cherche l\'appli dans le projet')
   const vue = await insister(commande, [...commun, 'help'], racine)
   if (!vue.ok) throw new Arret(motif(vue.texte), extrait(vue.texte))
@@ -456,9 +458,10 @@ async function compilerCordova() {
     const page = scriptPages()
     if (page) await exiger(etat.gestion, ['run', page])
   }
-  await exiger('npx', ['-y', 'cordova@latest', 'telemetry', 'off'])
-  if (!existe(projet(), 'platforms/android')) await exiger('npx', ['-y', 'cordova@latest', 'platform', 'add', 'android'])
-  await exiger('npx', ['-y', 'cordova@latest', 'prepare', 'android'])
+  // Celui du projet s'il en a un : ses modules ont été choisis pour cette version.
+  const cordova = existe(projet(), 'node_modules/.bin/cordova') ? ['cordova'] : ['-y', 'cordova@latest']
+  if (!existe(projet(), 'platforms/android')) await exiger('npx', [...cordova, 'platform', 'add', 'android', '--no-telemetry'])
+  await exiger('npx', [...cordova, 'prepare', 'android', '--no-telemetry'])
   return compilerGradle(path.join(projet(), 'platforms/android'))
 }
 
